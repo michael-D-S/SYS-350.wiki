@@ -1,4 +1,4 @@
-# SYS-350 Module 5 Part I: Enterprise Build with Terraform
+# SYS-350 Module 5 Part I: Enterprise Build with Terraform (Resubmission)
  
 **Student identifier:** msargent (Student A)
 **Host:** cncs206 (shared with atolbert, Student B)
@@ -13,6 +13,8 @@ This lab builds one Terraform project that deploys two kinds of infrastructure o
 **Environment:** Terraform with `kreuzwerker/docker ~> 3.0`, `dmacvicar/libvirt ~> 0.9`, `hashicorp/tls ~> 4.0`. Ubuntu 26.04 cloud image, Windows Server 2025 and Windows 11 golden qcow2 images.
  
 Getting the VMs fully working took several fixes that are not in the lab doc. They are listed in [Changes from the Lab Doc](#changes-from-the-lab-doc) and explained in [Troubleshooting](#troubleshooting).
+ 
+**Resubmission:** after the first submission, the instructor published a corrected lab ("Week 8 - Enterprise Build - Fixed") with a complete working `main.tf`. I replaced my `main.tf` with that reference file, applied it, and configured every Docker application. See [6. Resubmission: fixed main.tf](#6-resubmission-fixed-maintf) and [7. Application configuration](#7-application-configuration).
  
 ---
  
@@ -46,14 +48,17 @@ Getting the VMs fully working took several fixes that are not in the lab doc. Th
 | `win11_image_path` default `/opt/images/orig/aliyah-win11.qcow2` | Downloaded `win11.qcow2` from the file server (`192.168.3.205:3000`) and overrode the path | Same reason; the lab's file does not exist (HTTP 404) |
 | Ubuntu cloud image assumed present | Downloaded `ubuntu-26.04-server-cloudimg-amd64.img` from cloud-images.ubuntu.com | Not on the host. Matches the lab's default path, so no override needed. Did not use the file server's `ubuntu22.04.qcow2` because it is a pre-built image that may not run cloud-init |
 | `pool = "default"` (3 places) | `pool = "msargent-default"` | No `default` pool exists, and atolbert's pool already owns `/var/lib/libvirt/images`. Created my own pool in a subfolder |
-| Windows Server boots with UEFI | Windows Server boots with BIOS (`uefi = false`, `loader`/`nvram_tmpl = null`) | `win2k25.qcow2` has an MBR (dos) partition table, so it cannot boot under UEFI |
-| `libvirt_domain.windows` uses `for_each ... if v.uefi` | `for_each ... if !v.cloud_init`, with UEFI settings applied only when `uefi = true` | Needed once Windows Server stopped being UEFI; Win11 still boots with UEFI |
-| No CPU model in the domain blocks | Added `cpu = { mode = "host-passthrough" }` to the Windows domain | Without it QEMU uses a generic CPU that lacks instructions Windows Server 2025 and Windows 11 require; both hung before reaching the network |
+| Original lab: Windows Server boots with UEFI | Windows Server boots with SeaBIOS (`uefi = false`) | `win2k25.qcow2` is an MBR (dos) install. I found this during troubleshooting; the instructor's fixed `main.tf` now does the same |
+| Original lab: no CPU model on the Windows domain | `cpu = { mode = "host-passthrough" }` | Without it both Windows guests hung before reaching the network. Also found during troubleshooting and now part of the fixed `main.tf` |
+| Fixed lab: complete reference `main.tf` | Used it as-is, except the 3 `pool` lines | Adds the Hyper-V enlightenments, `clock` block, and TPM 2.0 emulator on top of the two fixes above |
 | Lesson 6 ends with plan; apply is in Lesson 7 after outputs | Ran the first apply at the end of Lesson 6, then added outputs and applied again | Ran ahead by one step; the end state is the same |
 | (not covered) | Allowed ICMP and enabled RDP inside both Windows VMs | The Windows firewall blocks ping by default, so the "ping between VMs" check could not pass otherwise |
 | Vaultwarden needs `ADMIN_TOKEN` | Added it after the first deployment | Was missing from my original services entry |
 | PDF code had `>` for `=>`, `~>`, `>=`; `\|` for `\|\|`; `&` for `&&`; `qemu: /system` | Corrected every block when typing it in | The PDF text export drops characters |
 | Choose two self-hosted apps | `uptime-kuma` (3005) and `homepage` (3008) | Free ports in my range |
+| Homepage has no `env` | Added `HOMEPAGE_ALLOWED_HOSTS = "192.168.3.206:3008"` | Current Homepage rejects requests from hosts not on that list ("Host validation failed") |
+| Vaultwarden served over HTTP | Added `ROCKET_TLS` and `DOMAIN` to the vaultwarden `env`, plus a self-signed certificate copied into the container | The Vaultwarden web vault refuses to create accounts on an `http://` address |
+| (not covered) | Allowed `http://192.168.3.206:3004` as a secure origin in Chrome | PrivateBin needs the browser's WebCrypto API, which Chrome only enables on secure origins |
  
 ---
  
@@ -204,9 +209,11 @@ The Ubuntu VM got an IP right away. Both Windows VMs ran but never requested one
  
 | VM | Hostname | IP |
 |----|----------|----|
-| Windows Server 2025 | WIN-7A8NTFQTR7H | 192.168.50.110 |
+| Windows Server 2025 | WIN-7A8NTFQTR7H | 192.168.50.210 |
 | Ubuntu Server 26.04 | msargent-ubuntu-srv | 192.168.50.111 |
-| Windows 11 | DESKTOP-8QM7O7H | 192.168.50.123 |
+| Windows 11 | DESKTOP-8QM7O7H | 192.168.50.109 |
+ 
+These are the addresses after the resubmission apply. Before it, the Windows VMs were at .110 and .123 (see Troubleshooting).
  
 | Check | Command | Result |
 |-------|---------|--------|
@@ -214,15 +221,14 @@ The Ubuntu VM got an IP right away. Both Windows VMs ran but never requested one
 | KVM network | `virsh -c qemu:///system net-list --all` | `msargent-corp-lan` active |
 | VM IPs | `virsh -c qemu:///system net-dhcp-leases msargent-corp-lan` | All three in 192.168.50.0/24 |
 | Cloud-init | SSH to the Ubuntu VM, `cloud-init status` | `status: done`, password login works, MOTD banner shows |
-| VM ping | From Ubuntu, ping .110 and .123 | 3/3 replies from both |
+| VM ping | From Ubuntu, ping .210 and .109 | Replies from both, 0% loss |
 | Docker containers | `docker ps --filter name=msargent` | All 9 services Up |
 | Docker networks | `docker network ls --filter name=msargent` | devops, internal, web |
-| Gitea | `http://192.168.3.206:3000` | Initial Configuration wizard |
-| WordPress | `http://192.168.3.206:3007` | Language selection wizard, no DB error |
+| Docker apps | Browser, each `http://192.168.3.206:PORT` | All configured and working (see section 7) |
 | Cross-network block | curl from a devops container to MySQL on web | Timed out, "Blocked (expected)" |
 | State | `terraform state list` | 22 resources |
  
-
+**Original verification screenshots** (first submission, before the fixed `main.tf`; Windows IPs were .110 and .123 at the time):
  
 <img width="318" height="301" alt="Screenshot 2026-10-07 225343" src="https://github.com/user-attachments/assets/062cdf5d-ca73-40e5-9f6a-9ecdd4cc1160" />
 <img width="505" height="740" alt="Screenshot 2026-10-07 211340" src="https://github.com/user-attachments/assets/42d8449a-0124-4651-b104-d77d61692467" />
@@ -238,7 +244,120 @@ The Ubuntu VM got an IP right away. Both Windows VMs ran but never requested one
 <img width="1277" height="760" alt="Screenshot 2026-10-07 225135" src="https://github.com/user-attachments/assets/ec7af0a7-95c7-45b9-ae5f-c58402620334" />
 <img width="1278" height="760" alt="Screenshot 2026-10-07 225206" src="https://github.com/user-attachments/assets/8ed9c57f-ccc6-4200-a3d3-5263bdc96435" />
 <img width="748" height="112" alt="Screenshot 2026-10-07 225300" src="https://github.com/user-attachments/assets/dac27123-aad1-44b2-b4ec-141f5325c88a" />
+### 6. Resubmission: fixed main.tf
+ 
+The instructor's corrected lab includes a complete reference `main.tf`. I checked `swtpm` was installed (the TPM emulator needs it), then replaced my file with the reference and changed only the three `pool` lines to `msargent-default`:
+ 
+```bash
+which swtpm swtpm_setup
+terraform validate
+terraform plan
+```
+ 
+The plan only touched the two Windows domains (adding `clock`, `hyper_v`, and `tpms`) and recreated the cloud-init ISO. No Windows disk copies or containers were replaced:
+ 
+```text
+Plan: 1 to add, 3 to change, 0 to destroy.
+```
+ 
+<img width="511" height="745" alt="Screenshot 2026-10-21 172156" src="https://github.com/user-attachments/assets/3271b5b6-5d81-4991-9dd4-c6cf68e6e66c" />
+<img width="490" height="743" alt="Screenshot 2026-10-21 172122" src="https://github.com/user-attachments/assets/0d9e895b-0e57-4227-a877-6f0c860a1064" />
+<img width="908" height="734" alt="Screenshot 2026-10-21 172040" src="https://github.com/user-attachments/assets/b091eb3d-3d2d-44fd-b499-bdbd8af0a3f1" />
+<img width="472" height="602" alt="Screenshot 2026-10-21 172227" src="https://github.com/user-attachments/assets/91b33d76-3bb6-4d42-bf9e-134be053d15b" />
 
+ 
+After `terraform apply`, a follow-up `terraform plan` reported no changes. I power-cycled both Windows VMs so the new definitions took effect and confirmed the TPM, Hyper-V, and clock settings were live:
+ 
+```bash
+virsh -c qemu:///system destroy msargent-win-srv
+virsh -c qemu:///system start msargent-win-srv
+virsh -c qemu:///system dumpxml msargent-win11 | grep -cE "tpm-crb|<hyperv|hypervclock"
+```
+ 
+Both Windows VMs came back with new DHCP addresses (.210 and .109), and the Ubuntu VM pinged both.
+ 
+<img width="940" height="399" alt="Screenshot 2026-10-21 183123" src="https://github.com/user-attachments/assets/2306a953-c6ac-49f1-a799-1a6ae21f2cea" />
+ 
+### 7. Application configuration
+ 
+Every Docker service was configured through its web interface at `http://192.168.3.206:PORT`. The setup lives inside the containers (no volumes), so it is lost if Terraform recreates a container.
+ 
+| App | URL | What I configured |
+|-----|-----|-------------------|
+| Gitea | `http://192.168.3.206:3000` | Completed the install wizard (SQLite3), created admin `msargent`, created an `enterprise-build` repository |
+| Draw.io | `http://192.168.3.206:3001` | Drew a diagram of the lab: cncs206, the corp LAN, the three VMs, and the Docker services |
+| Vaultwarden | `https://192.168.3.206:3002` | Enabled HTTPS, created an account, saved a login item |
+| Stirling PDF | `http://192.168.3.206:3003` | Converted an image to PDF and added a `msargent SYS-350` text watermark |
+| PrivateBin | `http://192.168.3.206:3004` | Created an encrypted paste and opened it from its link |
+| Uptime Kuma | `http://192.168.3.206:3005` | Created admin `msargent`, added 8 monitors (7 HTTP(s) + MySQL TCP on 3006), all Up |
+| MySQL | `192.168.3.206:3006` | Backs WordPress; also monitored as a TCP port in Uptime Kuma |
+| WordPress | `http://192.168.3.206:3007` | Ran the installer, created admin `msargent`, published a post |
+| Homepage | `http://192.168.3.206:3008` | Wrote `services.yaml` and `settings.yaml`: a dashboard grouped by Docker network, linking every app with live status |
+ 
+**Homepage config** written into the running container:
+ 
+```bash
+docker exec -i msargent-homepage sh -c 'cat > /config/services.yaml' <<'EOF'
+- DevOps:
+    - Gitea:
+        href: http://192.168.3.206:3000
+        description: Git server (port 3000)
+        siteMonitor: http://192.168.3.206:3000
+    # ... Draw.io, Uptime Kuma, Internal and Web groups follow the same pattern
+EOF
+```
+ 
+**Vaultwarden HTTPS:**
+ 
+```bash
+mkdir -p ~/vw-certs
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+  -keyout ~/vw-certs/key.pem -out ~/vw-certs/cert.pem \
+  -subj "/CN=192.168.3.206" -addext "subjectAltName=IP:192.168.3.206"
+# tfvars: ROCKET_TLS = "{certs=\"/ssl/cert.pem\",key=\"/ssl/key.pem\"}"
+#         DOMAIN     = "https://192.168.3.206:3002"
+terraform apply
+docker cp ~/vw-certs msargent-vaultwarden:/ssl
+docker restart msargent-vaultwarden
+```
+ 
+```text
+[start][INFO] Rocket has launched from https://0.0.0.0:80
+HTTPS 200
+```
+ 
+#### Gitea (3000)
+ 
+<img width="1270" height="758" alt="Screenshot 2026-10-21 174840" src="https://github.com/user-attachments/assets/b4bdb872-75ce-471c-8158-f956ca8837eb" />
+ 
+#### Draw.io (3001)
+ 
+<img width="1267" height="758" alt="Screenshot 2026-10-21 175556" src="https://github.com/user-attachments/assets/30ed3646-6b99-4bac-bd7c-f2b19c57df16" />
+ 
+#### Vaultwarden (3002)
+ 
+<img width="1274" height="751" alt="Screenshot 2026-10-21 180706" src="https://github.com/user-attachments/assets/d5a71217-eb42-47ca-9145-d1d63d863a79" />
+ 
+#### Stirling PDF (3003)
+ 
+<img width="1268" height="755" alt="Screenshot 2026-10-21 181119" src="https://github.com/user-attachments/assets/760f958e-3ec4-467f-a2b9-35af09d7a550" />
+ 
+#### PrivateBin (3004)
+ 
+<img width="1274" height="761" alt="Screenshot 2026-10-21 181429" src="https://github.com/user-attachments/assets/1fcba5dd-6871-4e1e-9de3-22865bf21a49" />
+ 
+#### Uptime Kuma (3005)
+ 
+<img width="1273" height="758" alt="Screenshot 2026-10-21 182315" src="https://github.com/user-attachments/assets/23dc059d-31e3-4219-9c37-e7f7254e6c12" />
+ 
+#### WordPress (3007) and MySQL (3006)
+ 
+<img width="1263" height="728" alt="Screenshot 2026-10-21 182622" src="https://github.com/user-attachments/assets/242835be-d0b9-4b59-9442-0fdb7c963189" />
+ 
+#### Homepage (3008)
+ 
+<img width="1272" height="749" alt="Screenshot 2026-10-21 174902" src="https://github.com/user-attachments/assets/b320dbda-f85c-405f-99d9-076d08e307d1" />
+ 
 ---
  
 ## Project Files
@@ -264,6 +383,13 @@ The final `main.tf`, `terraform.tfvars`, `cloud-init-server.yaml`, and `.gitigno
 | Vaultwarden missing `ADMIN_TOKEN` | Added it to the vaultwarden `env` map. Changing `env` forces the container to be replaced (1 added, 1 destroyed), which is fine because this lab uses volatile storage |
 | Git repo root is my home folder | `git status` listed `.ssh/` and `.bash_history` as untracked. Only add files by exact path (never `git add .`) so private keys are never pushed |
 | PDF code had dropped characters | Fixed `=>`, `~>`, `>=`, `\|\|`, `&&`, `->`, and `qemu:///system` in every block before use |
+| Resubmission plan wanted to create the cloud-init disk again | The libvirt provider keeps the ISO under `/tmp`, which had been cleared, so Terraform rebuilt it and repointed the Ubuntu CD-ROM. Cloud-init did not re-run because the `instance-id` is unchanged |
+| Windows VMs got new IPs after the fixed apply | Redefining the Windows domains gave their NICs new MAC addresses, so DHCP handed out new leases (.210 and .109). The old .110/.123 leases showed with no hostname until they expired. The firewall rules inside Windows still applied |
+| Homepage showed "Host validation failed" | Added `HOMEPAGE_ALLOWED_HOSTS` to its tfvars `env` |
+| Homepage returned HTTP 500 (`ENOENT /app/config/settings.yaml`) | In this version `/app/config` is a symlink to `/config`, which the image expects as a mounted volume. With no volume, Homepage could not write its default config. `docker exec msargent-homepage mkdir -p /config` and a restart fixed it |
+| Vaultwarden: "Insecure URL not allowed. All URLs must use HTTPS." | The web vault rejects `http://` server addresses outright, so a browser flag was not enough. Enabled Vaultwarden's built-in TLS with `ROCKET_TLS` and a self-signed certificate copied into `/ssl`. Changing `env` recreated the container before any account existed, so nothing was lost |
+| PrivateBin: "Your browser may require an HTTPS connection to support the WebCrypto API" | PrivateBin only needs a secure context, not a server-side change. Added `http://192.168.3.206:3004` to `chrome://flags/#unsafely-treat-insecure-origin-as-secure` |
+| Uptime Kuma monitors red | Monitor URLs were entered as `https://` for apps that only serve `http://`. Changed them to `http://`; only Vaultwarden uses `https://` (with "Ignore TLS/SSL errors") |
  
 ---
  
@@ -275,6 +401,9 @@ The final `main.tf`, `terraform.tfvars`, `cloud-init-server.yaml`, and `.gitigno
 - Golden images carry assumptions. The lab's Windows Server settings were written for a UEFI image, but the image actually available was BIOS-based, so the code had to adapt to the image.
 - On a shared host, I avoided changing anything that belonged to atolbert (their storage pool, their containers) and documented every shared-resource change.
 - The tfvars-driven design paid off during troubleshooting. Each fix was a small, reviewable plan (0 to add, 1 to change), and the Docker services were never disturbed.
+- My original submission stopped at "the container is running." A service is not delivered until it is configured and usable, and that is where most of the remaining problems were (Homepage's missing config folder, Vaultwarden and PrivateBin needing a secure context).
+- Comparing my troubleshooting fixes with the instructor's corrected `main.tf` was a good check: BIOS for Windows Server and `host-passthrough` matched what I had found, and the reference added the TPM and Hyper-V settings I had not needed yet.
+- Because none of the containers have volumes, configuration is fragile. Any `env` change recreates the container, so I made every `env` change before configuring the apps.
 ---
  
 ## References
@@ -289,6 +418,10 @@ The final `main.tf`, `terraform.tfvars`, `cloud-init-server.yaml`, and `.gitigno
 - libvirt. "Storage Management." https://libvirt.org/storage.html
 - pywinrm. https://github.com/diyan/pywinrm
 - Microsoft. "New-NetFirewallRule." https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule
+- Vaultwarden Wiki. "Enabling HTTPS." https://github.com/dani-garcia/vaultwarden/wiki/Enabling-HTTPS
+- Homepage. "Installation." https://gethomepage.dev/installation/
+- PrivateBin Wiki. "FAQ." https://github.com/PrivateBin/PrivateBin/wiki/FAQ
+- Uptime Kuma. https://github.com/louislam/uptime-kuma
 ---
  
 Tech Journal formatted with the assistance of Claude.ai
